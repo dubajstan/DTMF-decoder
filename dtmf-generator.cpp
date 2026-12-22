@@ -12,6 +12,11 @@
 #include <cstdint>
 #include <numbers>
 #include <utility>
+#include <cstddef>
+#include <random>
+#include <charconv>
+#include <system_error> 
+
 
 namespace fs = std::filesystem;
 
@@ -54,6 +59,24 @@ std::vector<float> generateKey(char key, double seconds = 0.1) {
         samples[i] = static_cast<float>(AMPLITUDE * dtmfValue(low, high, t));
     }
     return samples;
+}
+
+std::optional<float> parseNoise(std::string_view text) {
+    float value = 0.0f;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} or end != text.data() + text.size()) return std::nullopt;
+    if (not std::isfinite(value) or value < 0.0f) return std::nullopt;
+    return value;
+}
+
+void addNoise(std::vector<float>& signal, float level) {
+    if (level <= 0.0f) return;
+
+    std::mt19937 rng(std::random_device{}());
+    std::normal_distribution<float> noise(0.0f, level);
+    for (float& sample : signal) {
+        sample += noise(rng);
+    }
 }
 
 // zapisuje bity do pliku
@@ -102,9 +125,19 @@ bool writeWav(const fs::path& filepath, const std::vector<float>& signal) {
 
 // dtmf-generator 1234
 int main(int argc, const char* argv[]) {
-    if (argc != 3) {
-        std::println(std::cerr, "Cannot parse arguments, given {}, but wanted 3", argc);
+    if (argc != 3 && argc != 4) {
+        std::println(std::cerr, "Usage: {} <keys> <file.wav> [noise]", argv[0]);
         return 1;
+    }
+ 
+    float noise = 0.0f;
+    if (argc == 4) {
+        const auto parsed = parseNoise(argv[3]);
+        if (not parsed) {
+            std::println(std::cerr, "Invalid noise level: '{}'", argv[3]);
+            return 1;
+        }
+        noise = *parsed;
     }
 
     // parsing
@@ -125,6 +158,7 @@ int main(int argc, const char* argv[]) {
         signal.insert(signal.end(), tone.begin(), tone.end());
         signal.insert(signal.end(), PAUSE, 0.0f);
     }
+    addNoise(signal, noise);
 
     const fs::path filepath = argv[2];
 
