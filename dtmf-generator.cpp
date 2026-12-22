@@ -4,10 +4,22 @@
 #include <string_view>
 #include <optional>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <numbers>
+#include <utility>
+
+namespace fs = std::filesystem;
 
 
-constexpr double SAMPLE_RATE = 8000.0;
+constexpr std::uint32_t SAMPLE_RATE = 8000;
 constexpr double AMPLITUDE = 0.8;
+constexpr std::uint16_t CHANNELS = 1;
+constexpr std::uint16_t BITS_PER_SAMPLE = 16;
 
 
 // na podstawie klawisza generuje odpowiednie czestotliwosci i je zwraca
@@ -38,16 +50,61 @@ std::vector<float> generateKey(char key, double seconds = 0.1) {
 
     std::vector<float> samples(static_cast<std::size_t>(seconds * SAMPLE_RATE));
     for (std::size_t i = 0; i < samples.size(); i++) {
-        samples[i] = static_cast<float>(AMPLITUDE * dtmfValue(low, high, i / SAMPLE_RATE));
+        const double t = static_cast<double>(i) / SAMPLE_RATE;
+        samples[i] = static_cast<float>(AMPLITUDE * dtmfValue(low, high, t));
     }
     return samples;
+}
+
+// zapisuje bity do pliku
+template<typename T>
+void writeValue(std::ostream& out, T value) {
+    out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+// konwertuje float z [-1.0, 1.0] do int16
+std::int16_t toInt16(float sample) {
+    sample = std::clamp(sample, -1.0f, 1.0f);
+    return static_cast<std::int16_t>(std::lround(sample * std::numeric_limits<std::int16_t>::max()));
+}
+
+
+// zapisuje ciag floatow do pliku formatu wav, zwraca czy sie udalo
+bool writeWav(const fs::path& filepath, const std::vector<float>& signal) {
+    std::ofstream out(filepath, std::ios::binary);
+    if (not out) return false;
+
+    constexpr std::uint16_t block_align = CHANNELS * BITS_PER_SAMPLE / 8;
+    const auto data_size = static_cast<std::uint32_t>(signal.size() * block_align);
+
+    out.write("RIFF", 4);
+    writeValue<std::uint32_t>(out, 36 + data_size);
+    out.write("WAVE", 4);
+
+    out.write("fmt ", 4);
+    writeValue<std::uint32_t>(out, 16);
+    writeValue<std::uint16_t>(out, 1);
+    writeValue<std::uint16_t>(out, CHANNELS);
+    writeValue<std::uint32_t>(out, SAMPLE_RATE);
+    writeValue<std::uint32_t>(out, SAMPLE_RATE * block_align);
+    writeValue<std::uint16_t>(out, block_align);
+    writeValue<std::uint16_t>(out, BITS_PER_SAMPLE);
+
+    out.write("data", 4);
+    writeValue<std::uint32_t>(out, data_size);
+    for (float sample : signal) {
+        writeValue<std::int16_t>(out, toInt16(sample));
+    }
+    out.flush();
+    return not out.fail();
 }
 
 
 // dtmf-generator 1234
 int main(int argc, const char* argv[]) {
-    if (argc != 2) {
-        std::println(std::cerr, "Cannot parse arguments, given {}, but wanted 2", argc);
+    if (argc != 3) {
+        std::println(std::cerr, "Cannot parse arguments, given {}, but wanted 3", argc);
+        return 1;
     }
 
     // parsing
@@ -62,15 +119,19 @@ int main(int argc, const char* argv[]) {
         if (key >= 'a' && key <= 'd') key -= 'a' - 'A';
         const auto tone = generateKey(key);
         if (tone.empty()) {
-            std::println(std::cerr, "Nieznany klawisz: '{}'", key);
+            std::println(std::cerr, "Unknown key: '{}'", key);
             return 1;
         }
         signal.insert(signal.end(), tone.begin(), tone.end());
         signal.insert(signal.end(), PAUSE, 0.0f);
     }
 
-    for (float sample : signal) {
-        std::println("{}", sample);
+    const fs::path filepath = argv[2];
+
+    if (not writeWav(filepath, signal)) {
+        std::println(std::cerr, "Cannot save file {}", filepath.string());
+        return 1;
     }
-    std::println(std::cerr, "Wygenerowano {} próbek ({} s)", signal.size(), signal.size() / SAMPLE_RATE);
+    std::println("Saved {} samples to {}", signal.size(), filepath.string());
+    return 0;
 }
