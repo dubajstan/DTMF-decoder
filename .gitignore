@@ -1,0 +1,7 @@
+/build/
+
+# Binaries from manual builds
+/decode
+/dtmf-gen
+
+.vscode
